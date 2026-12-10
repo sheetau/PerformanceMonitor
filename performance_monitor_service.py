@@ -7,6 +7,7 @@ Performance Monitor Windows Service
 import os
 import sys
 import json
+import re
 import time
 import threading
 import logging
@@ -62,7 +63,8 @@ class PerformanceMonitorService(win32serviceutil.ServiceFramework):
         self.server_thread = None
         self.monitor_thread = None
         self.running = False
-        self.performance_data = {}
+        self.performance_lock = threading.Lock()
+        self.performance_data = self.get_default_data()
         self.data_file = LOG_DIR / 'performance.json'
         self.port, self.collect_config, self.user_sid = self.load_config()
         self.last_net_io = psutil.net_io_counters()
@@ -224,11 +226,8 @@ class PerformanceMonitorService(win32serviceutil.ServiceFramework):
             def do_GET(self):
                 try:
                     if self.path == '/performance':
-                        if service.data_file.exists():
-                            with open(service.data_file, 'r', encoding='utf-8') as f:
-                                payload = json.load(f)
-                        else:
-                            payload = service.get_default_data()
+                        with service.performance_lock:
+                            payload = service.performance_data
                         self._send_json(payload)
                         return
 
@@ -272,42 +271,26 @@ class PerformanceMonitorService(win32serviceutil.ServiceFramework):
         }
 
     def _read_hwinfo_key(self, root, path):
-        sensors = []
+        fields = ("sensor", "label", "value", "valueraw", "color")
+        entries = {}
         try:
             with winreg.OpenKey(root, path) as key:
-                i = 0
-                while True:
-                    try:
-                        entry = {"id": i}
-
-                        for name in (
-                            "Sensor",
-                            "Label",
-                            "Value",
-                            "ValueRaw",
-                            "Color"
-                        ):
-                            try:
-                                entry[name.lower()] = winreg.QueryValueEx(
-                                    key, f"{name}{i}"
-                                )[0]
-                            except FileNotFoundError:
-                                entry[name.lower()] = None
-
-                        if entry["label"] is None:
-                            break
-
-                        sensors.append(entry)
-                        i += 1
-
-                    except FileNotFoundError:
-                        break
+                for index in range(winreg.QueryInfoKey(key)[1]):
+                    name, value, _ = winreg.EnumValue(key, index)
+                    match = re.fullmatch(r"([a-z]+)([0-9]+)", name.lower())
+                    if match and match[1] in fields:
+                        sensor_id = int(match[2])
+                        entries.setdefault(sensor_id, {})[match[1]] = value
         except FileNotFoundError:
             pass
         except Exception as e:
             logger.debug(f"HWiNFO read error ({path}): {e}")
 
-        return sensors
+        return [
+            {"id": sensor_id, **{field: entry.get(field) for field in fields}}
+            for sensor_id, entry in sorted(entries.items())
+            if entry.get("label") is not None
+        ]
 
     def get_hwinfo_sensors(self):
         """Get HWiNFO Gadget sensors"""
@@ -450,10 +433,11 @@ class PerformanceMonitorService(win32serviceutil.ServiceFramework):
             try:
                 data = self.get_performance_data()
 
+                with self.performance_lock:
+                    self.performance_data = data
+
                 with open(self.data_file, 'w', encoding='utf-8') as f:
                     json.dump(data, f, ensure_ascii=False, indent=2)
-
-                self.performance_data = data
 
                 #  logging (psutil aware)
                 log_parts = []

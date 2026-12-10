@@ -178,7 +178,7 @@ You can create a lookup map like this:
 
 ```js
 const hwinfoMap = Object.create(null);
-for (const item of data.hwinfo?.sensors ?? []) {
+for (const item of Array.isArray(data.hwinfo) ? data.hwinfo : []) {
   hwinfoMap[item.label] = item;
 }
 ```
@@ -207,10 +207,8 @@ async function fetchPerformance() {
 
     // Map HWiNFO sensors by label for easy access
     const hwinfo = Object.create(null);
-    if (data.hwinfo?.available) {
-      for (const item of data.hwinfo.sensors) {
-        hwinfo[item.label] = item;
-      }
+    for (const item of Array.isArray(data.hwinfo) ? data.hwinfo : []) {
+      hwinfo[item.label] = item;
     }
 
     // Prepare log data
